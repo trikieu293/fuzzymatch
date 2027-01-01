@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -92,6 +92,7 @@ class FSClassifier:
         self._edges: dict[str, NDArray[np.float64]] = {}
         self._m_table: dict[str, NDArray[np.float64]] = {}
         self._u_table: dict[str, NDArray[np.float64]] = {}
+        self._disagree_weights: dict[str, float] = {}
 
     # ------------------------------------------------------------------
     # Fitting
@@ -107,6 +108,7 @@ class FSClassifier:
         self._edges = {}
         self._m_table = {}
         self._u_table = {}
+        self._disagree_weights = {}
 
         for col in features.columns:
             vals = features[col].astype(float)
@@ -121,6 +123,10 @@ class FSClassifier:
                     self.u_[col] = float(np.clip(non_matches.mean(), 1e-6, 0.5))
                 else:
                     self.u_[col] = 0.05
+                # Disagreement weight: log2((1 - m) / (1 - u)) < 0 when m > u
+                one_minus_m = max(1.0 - self.m_[col], 1e-6)
+                one_minus_u = max(1.0 - self.u_[col], 1e-6)
+                self._disagree_weights[col] = float(np.log2(one_minus_m / one_minus_u))
             else:
                 # Legacy agreement-mean estimator (also the small-n fallback).
                 mean = float(vals.mean())
@@ -233,8 +239,11 @@ class FSClassifier:
             if presence is not None:
                 lr = lr * presence[:, j]
             score += lr
-        score = np.clip(score, -_SCORE_CLIP, _SCORE_CLIP)
-        return cast(NDArray[np.float64], 2.0**score / (1.0 + 2.0**score))
+        clipped: NDArray[np.float64] = np.clip(score, -_SCORE_CLIP, _SCORE_CLIP)
+        result: NDArray[np.float64] = np.asarray(
+            (2.0**clipped) / (1.0 + 2.0**clipped), dtype=np.float64
+        )
+        return result
 
     def predict_proba(self, features: pd.DataFrame) -> pd.Series:
         """Compute Fellegi-Sunter match probability for each row."""
@@ -248,14 +257,22 @@ class FSClassifier:
             presence = _presence_matrix(len(features), cols, features)
             proba = self._posterior(levels, m_tab, u_tab, self.lambda_, presence=presence)
             return pd.Series(proba, index=features.index).clip(0.0, 1.0)
-        score = features.apply(
-            lambda row: sum(row.get(c, 0.0) * w for c, w in self.weights_.items()),
-            axis=1,
-        )
-        prior = np.log2(self.lambda_ / max(1.0 - self.lambda_, 1e-10))
-        score = score + prior
-        proba = 2.0**score / (1.0 + 2.0**score)
-        return cast("pd.Series[float]", proba.clip(0, 1))
+        prior = float(np.log2(self.lambda_ / max(1.0 - self.lambda_, 1e-10)))
+        scores = np.full(len(features), prior, dtype=np.float64)
+        cols = [c for c in self.weights_ if c in features.columns]
+        if cols:
+            vals = features[cols].to_numpy(dtype=np.float64)
+            w_pos = np.array([self.weights_[c] for c in cols], dtype=np.float64)
+            if self._disagree_weights:
+                w_neg = np.array(
+                    [self._disagree_weights.get(c, 0.0) for c in cols], dtype=np.float64
+                )
+                scores += (vals * w_pos + (1.0 - vals) * w_neg).sum(axis=1)
+            else:
+                scores += (vals * w_pos).sum(axis=1)
+        clipped: NDArray[np.float64] = np.clip(scores, -_SCORE_CLIP, _SCORE_CLIP)
+        probs = (2.0**clipped) / (1.0 + 2.0**clipped)
+        return pd.Series(probs, index=features.index).clip(0.0, 1.0)
 
     def predict(self, features: pd.DataFrame, threshold: str = "match") -> pd.Series:
         """Return boolean mask. threshold in {'match', 'possible', 'non-match'}."""
@@ -288,6 +305,7 @@ class FSClassifier:
             "m_": self.m_,
             "u_": self.u_,
             "weights_": self.weights_,
+            "disagree_weights": self._disagree_weights,
             "edges": {k: v.tolist() for k, v in self._edges.items()},
             "m_table": {k: v.tolist() for k, v in self._m_table.items()},
             "u_table": {k: v.tolist() for k, v in self._u_table.items()},
@@ -313,6 +331,7 @@ class FSClassifier:
         clf.m_ = dict(payload["m_"])
         clf.u_ = dict(payload["u_"])
         clf.weights_ = dict(payload["weights_"])
+        clf._disagree_weights = dict(payload.get("disagree_weights", {}))
         clf._edges = {k: np.asarray(v, dtype=float) for k, v in payload["edges"].items()}
         clf._m_table = {k: np.asarray(v, dtype=float) for k, v in payload["m_table"].items()}
         clf._u_table = {k: np.asarray(v, dtype=float) for k, v in payload["u_table"].items()}

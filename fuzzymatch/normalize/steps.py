@@ -7,7 +7,7 @@ Compose them into a Normalizer pipeline.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Literal
 
 import pandas as pd
@@ -63,11 +63,11 @@ def strip_punctuation() -> NormalizationStep:
     )
 
 
-def replace_words(mapping: dict[str, str]) -> NormalizationStep:
-    """Whole-token replacement for domain synonym lexicons.
+def replace_words(mapping: Mapping[str, str]) -> NormalizationStep:
+    """Whole-token single-pass replacement for domain synonym lexicons.
 
-    Applied AFTER casefolding: keys and values are matched/compared in
-    lowercase. Multi-word keys are supported (greedy longest-match first).
+    Applied AFTER casefolding: keys are matched in lowercase via one compiled
+    alternation regex (longest match first), preventing multi-hop chaining.
     """
 
     if not mapping:
@@ -75,14 +75,17 @@ def replace_words(mapping: dict[str, str]) -> NormalizationStep:
     if any(not key.strip() for key in mapping):
         raise ValueError("replace_words mapping keys must be non-empty")
 
-    ordered = sorted(mapping.items(), key=lambda kv: len(kv[0]), reverse=True)
+    lower_map = {key.lower(): value for key, value in mapping.items()}
+    ordered_keys = sorted(lower_map, key=len, reverse=True)
+    pattern = re.compile(
+        r"(?<![a-z0-9])(?:" + "|".join(re.escape(k) for k in ordered_keys) + r")(?![a-z0-9])"
+    )
+
+    def _substitute(match: re.Match[str]) -> str:
+        return lower_map[match.group(0)]
 
     def step(series: pd.Series) -> pd.Series:
-        lowered = series.str.lower()
-        for key, value in ordered:
-            pattern = r"(?<![a-z0-9])" + re.escape(key) + r"(?![a-z0-9])"
-            lowered = lowered.str.replace(pattern, value, regex=True)
-        return lowered
+        return series.str.lower().str.replace(pattern, _substitute, regex=True)
 
     return step
 

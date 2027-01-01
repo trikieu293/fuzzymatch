@@ -11,10 +11,10 @@ Initial production release of `fuzzymatch` — industrial-scale text fuzzy mappi
 ### Added
 - **5-Stage Pipeline**: Architecture consisting of Normalization, Blocking, Scoring, Classification, and Clustering.
 - **Three Task Modes**: Single high-level `Matcher` interface supporting Deduplication (`dedupe`), Record Linkage (`link`), and Fuzzy Join (`fuzzy_join`).
-- **Compiled Scoring Engine**: RapidFuzz C++ extension integration with Levenshtein, Jaro, Jaro-Winkler, token-sort, token-set, Hamming, and partial ratio metrics.
+- **Compiled Scoring Engine**: RapidFuzz C++ extension integration with ratio, partial ratio, token-sort, token-set, token-overlap, digit-run, Jaro, Jaro-Winkler, Levenshtein, and Damerau-Levenshtein metrics.
 - **Continuous Domain Scorers**:
-  - `NumericProximityScorer` / `amount_proximity_score` with bounded linear and exponential decay for financial and numeric amounts.
-  - `DateWindowScorer` / `date_window_score` with calendar tolerance windows for invoice and transaction alignment.
+  - `NumericProximityScorer` / `amount_proximity_score` with bounded linear proximity decay for financial and numeric amounts.
+  - `DateWindowScorer` / `date_window_score` with calendar tolerance windows for invoice and transaction alignment (day/month transposition opt-in via `allow_day_month_swap=True`).
 - **Flexible Blocker Algorithms**:
   - `ExactBlock`: Exact key blocking with composite column support.
   - `SortedNeighborhood`: Merged-sort sliding window blocking for self-join and cross-file linkage.
@@ -42,6 +42,6 @@ Initial production release of `fuzzymatch` — industrial-scale text fuzzy mappi
 - **Lexicon Mining**:
   - `mine_synonym_candidates`: IBM-1 translation miner with foreignness filtering and symmetric confirmation.
 - **CLI & Explainability**:
-  - `fuzzymatch` command-line interface for table profiling, deduplication, and record linkage.
+  - `fuzzymatch` command-line interface (`fuzzymatch match`) for deduplication and record linkage.
   - `MatchDecision` and `Explanation` data models providing per-field similarity waterfalls and rule firing traces.
   - `iter_decisions` and `iter_decision_chunks` for memory-bounded streaming decision consumption.

@@ -27,6 +27,30 @@ from ..scoring import DateWindowScorer, NumericProximityScorer, RapidFuzzScorer
 # ---------------------------------------------------------------------------
 
 
+_FORMULA_TRIGGER_PREFIXES = ("=", "@", "+", "-", "\t", "\r")
+
+
+def _sanitize_spreadsheet_value(val: Any) -> Any:
+    """Neutralize spreadsheet formula triggers in string cells."""
+    if not isinstance(val, str):
+        return val
+    norm = val.replace("\r\n", "\n")
+    if norm.startswith(_FORMULA_TRIGGER_PREFIXES) or norm.lstrip(" \t\r\n").startswith(
+        ("=", "@", "+", "-")
+    ):
+        return f"'{norm}"
+    return norm
+
+
+def _sanitize_dataframe_for_export(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a copy with headers and string values sanitized against formula injection."""
+    safe = df.copy()
+    safe.columns = pd.Index([_sanitize_spreadsheet_value(str(c)) for c in safe.columns])
+    for col in safe.columns:
+        safe[col] = safe[col].map(_sanitize_spreadsheet_value)
+    return safe
+
+
 @dataclass
 class MatchResults:
     """Container for AutoMatcher execution results.
@@ -62,15 +86,42 @@ class MatchResults:
         """Return matches DataFrame."""
         return self.matches.copy()
 
-    def to_csv(self, path: str | Path, index: bool = False, **kwargs: Any) -> None:
-        """Export matches DataFrame to CSV."""
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.matches.to_csv(path, index=index, **kwargs)
+    def to_csv(
+        self,
+        path: str | Path,
+        index: bool = False,
+        *,
+        sanitize_formulas: bool = True,
+        **kwargs: Any,
+    ) -> None:
+        """Export matches DataFrame to CSV (sanitizing formula triggers by default)."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        out_df = _sanitize_dataframe_for_export(self.matches) if sanitize_formulas else self.matches
+        out_df.to_csv(target, index=index, **kwargs)
 
-    def to_excel(self, path: str | Path, index: bool = False, **kwargs: Any) -> None:
-        """Export matches DataFrame to Excel (.xlsx)."""
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.matches.to_excel(path, index=index, **kwargs)
+    def to_excel(
+        self,
+        path: str | Path,
+        index: bool = False,
+        *,
+        sanitize_formulas: bool = True,
+        **kwargs: Any,
+    ) -> None:
+        """Export matches DataFrame to Excel (.xlsx), rejecting .xlsm and sanitizing formulas."""
+        target = Path(path)
+        if target.suffix.lower() == ".xlsm":
+            raise ValueError(f"Macro-enabled .xlsm export is not supported: '{target}'")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        out_df = _sanitize_dataframe_for_export(self.matches) if sanitize_formulas else self.matches
+        sheet_name = kwargs.pop("sheet_name", "Sheet1")
+        with pd.ExcelWriter(target, engine="openpyxl") as writer:
+            out_df.to_excel(writer, sheet_name=sheet_name, index=index, **kwargs)
+            ws = writer.sheets[sheet_name]
+            for row in ws.iter_rows():
+                for cell in row:
+                    if isinstance(cell.value, str):
+                        cell.data_type = "s"
 
     def get_explanations(self, top_n: int | None = None) -> list[dict[str, Any]]:
         """Return structured human-readable explanations for match decisions."""
@@ -352,6 +403,7 @@ class AutoMatcher:
         threshold: float = 0.7,
         cluster_method: Literal["star", "connected_components"] = "star",
         max_window: int = 8,
+        verify_clique: bool = True,
     ) -> None:
         if budget_cap <= 0:
             raise ValueError(f"budget_cap must be a positive integer, got {budget_cap}")
@@ -368,6 +420,7 @@ class AutoMatcher:
         self.threshold = float(threshold)
         self.cluster_method = cluster_method
         self.max_window = int(max_window)
+        self.verify_clique = bool(verify_clique)
         self.scorer = RapidFuzzScorer()
 
     def fit_predict(
@@ -556,7 +609,8 @@ class AutoMatcher:
                 vl = str(val_l) if pd.notna(val_l) else ""
                 vr = str(val_r) if pd.notna(val_r) else ""
                 s_name = self.scorer.token_sort_ratio(
-                    strip_legal_suffixes(vl), strip_legal_suffixes(vr)
+                    strip_legal_suffixes(vl.casefold()),
+                    strip_legal_suffixes(vr.casefold()),
                 )
                 field_scores_list.append(
                     FieldScore(field=str(nl), left_value=vl, right_value=vr, score=s_name)
@@ -573,7 +627,7 @@ class AutoMatcher:
                 if has_l and has_r:
                     vl = str(val_l)
                     vr = str(val_r)
-                    s_text = self.scorer.token_sort_ratio(vl, vr)
+                    s_text = self.scorer.token_sort_ratio(vl.casefold(), vr.casefold())
                     field_scores_list.append(
                         FieldScore(field=str(tl), left_value=vl, right_value=vr, score=s_text)
                     )
@@ -645,7 +699,7 @@ class AutoMatcher:
                 val_r = _get_val(row_r, fr)
                 vl = str(val_l) if pd.notna(val_l) else ""
                 vr = str(val_r) if pd.notna(val_r) else ""
-                s_fb = self.scorer.token_sort_ratio(vl, vr)
+                s_fb = self.scorer.token_sort_ratio(vl.casefold(), vr.casefold())
                 field_scores_list.append(
                     FieldScore(field=str(fl), left_value=vl, right_value=vr, score=s_fb)
                 )
@@ -710,7 +764,7 @@ class AutoMatcher:
         clusters: list[set[Any]] = []
         if scored_pairs:
             if self.cluster_method == "star":
-                clusterer = StarClusterer(cutoff=self.threshold, verify_clique=True)
+                clusterer = StarClusterer(cutoff=self.threshold, verify_clique=self.verify_clique)
                 clusters = clusterer.cluster(scored_pairs, edge_weights=pair_scores)
             else:
                 cc = ConnectedComponents(edge_weight_cutoff=self.threshold)

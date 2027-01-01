@@ -28,10 +28,11 @@ class DateWindowScorer(BaseScorer):
         max(0.0, 1.0 - |t1 - t2| / delta_days)
     """
 
-    def __init__(self, delta_days: float) -> None:
-        if delta_days <= 0.0:
+    def __init__(self, delta_days: float, allow_day_month_swap: bool = False) -> None:
+        if not math.isfinite(delta_days) or delta_days <= 0.0:
             raise ValueError(f"delta_days must be strictly positive, got {delta_days}")
         self.delta_days = float(delta_days)
+        self.allow_day_month_swap = bool(allow_day_month_swap)
 
     def score(self, t1: Any, t2: Any) -> float:
         """Compute date proximity score between two date/timestamp scalars.
@@ -65,19 +66,21 @@ class DateWindowScorer(BaseScorer):
         diff_seconds = abs((ts1 - ts2).total_seconds())
         diff_days = diff_seconds / 86400.0
 
-        # Check for potential day/month transposition (e.g. DD-MM-YYYY parsed as MM-DD-YYYY)
-        candidates = [diff_days]
-        if ts1.day <= 12:
-            alt_ts1 = ts1.replace(month=ts1.day, day=ts1.month)
-            candidates.append(abs((alt_ts1 - ts2).total_seconds()) / 86400.0)
-        if ts2.day <= 12:
-            alt_ts2 = ts2.replace(month=ts2.day, day=ts2.month)
-            candidates.append(abs((ts1 - alt_ts2).total_seconds()) / 86400.0)
-        if ts1.day <= 12 and ts2.day <= 12:
-            alt_ts1 = ts1.replace(month=ts1.day, day=ts1.month)
-            alt_ts2 = ts2.replace(month=ts2.day, day=ts2.month)
-            candidates.append(abs((alt_ts1 - alt_ts2).total_seconds()) / 86400.0)
-        diff_days = min(candidates)
+        # Opt-in heuristic for ambiguous DD-MM-YYYY vs MM-DD-YYYY strings.
+        # Disabled by default to preserve strict monotonicity and fiscal cutoffs.
+        if self.allow_day_month_swap:
+            candidates = [diff_days]
+            if ts1.day <= 12:
+                alt_ts1 = ts1.replace(month=ts1.day, day=ts1.month)
+                candidates.append(abs((alt_ts1 - ts2).total_seconds()) / 86400.0)
+            if ts2.day <= 12:
+                alt_ts2 = ts2.replace(month=ts2.day, day=ts2.month)
+                candidates.append(abs((ts1 - alt_ts2).total_seconds()) / 86400.0)
+            if ts1.day <= 12 and ts2.day <= 12:
+                alt_ts1 = ts1.replace(month=ts1.day, day=ts1.month)
+                alt_ts2 = ts2.replace(month=ts2.day, day=ts2.month)
+                candidates.append(abs((alt_ts1 - alt_ts2).total_seconds()) / 86400.0)
+            diff_days = min(candidates)
 
         if diff_days >= self.delta_days:
             return 0.0
@@ -97,7 +100,15 @@ class DateWindowScorer(BaseScorer):
         return pd.Series(scores, index=left_vals.index, dtype=float)
 
 
-def date_window_score(t1: Any, t2: Any, delta_days: float) -> float:
+def date_window_score(
+    t1: Any,
+    t2: Any,
+    delta_days: float,
+    allow_day_month_swap: bool = False,
+) -> float:
     """Convenience helper computing continuous date window score."""
-    scorer = DateWindowScorer(delta_days=delta_days)
+    scorer = DateWindowScorer(
+        delta_days=delta_days,
+        allow_day_month_swap=allow_day_month_swap,
+    )
     return scorer.score(t1, t2)

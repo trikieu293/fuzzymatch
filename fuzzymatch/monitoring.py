@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from typing import Any
 
@@ -63,8 +64,14 @@ def drift_report(
     cur = np.asarray(list(current), dtype=float)
     if ref.size == 0 or cur.size == 0:
         raise ValueError("drift_report requires non-empty samples")
+    if not (np.all(np.isfinite(ref)) and np.all(np.isfinite(cur))):
+        raise ValueError("drift_report requires finite numeric samples")
     if bins < 2:
         raise ValueError(f"bins must be >= 2, got {bins}")
+    if not math.isfinite(psi_warning) or psi_warning < 0.0:
+        raise ValueError(f"psi_warning must be finite and >= 0, got {psi_warning}")
+    if min_observations < 1:
+        raise ValueError(f"min_observations must be >= 1, got {min_observations}")
 
     n_reference = int(ref.size)
     n_current = int(cur.size)

@@ -3,20 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 import pandas as pd
 
-from .base import CandidateIndex
+from .base import BaseBlocker, CandidateIndex
+from .exact import ExactBlock
 
-
-@runtime_checkable
-class BaseBlocker(Protocol):
-    """Protocol for candidate blocking implementations."""
-
-    def block(
-        self, df_left: pd.DataFrame, df_right: pd.DataFrame | None = None
-    ) -> CandidateIndex: ...
+__all__ = ["BaseBlocker", "MultiPassBlock"]
 
 
 class MultiPassBlock(BaseBlocker):
@@ -51,9 +45,18 @@ class MultiPassBlock(BaseBlocker):
         seen_pairs: set[tuple[Any, Any]] = set()
 
         for b in self.passes:
-            if len(all_pairs) >= self.budget_cap:
+            remaining = self.budget_cap - len(all_pairs)
+            if remaining <= 0:
                 break
-            ci = b.block(df_left, df_right)
+            if isinstance(b, ExactBlock):
+                ci = b._block_bounded(
+                    df_left,
+                    df_right,
+                    budget_cap=remaining,
+                    exclude_pairs=seen_pairs,
+                )
+            else:
+                ci = b.block(df_left, df_right)
             for pair in ci.pairs:
                 if pair not in seen_pairs:
                     seen_pairs.add(pair)

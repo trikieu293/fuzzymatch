@@ -48,8 +48,20 @@ def cluster_metrics(
     labels_true = _clusters_to_labels(clusters_true)
     labels_pred = _clusters_to_labels(clusters_pred)
     all_items = sorted(set(labels_true.keys()) | set(labels_pred.keys()))
-    true_arr = np.array([labels_true.get(i, -1) for i in all_items], dtype=int)
-    pred_arr = np.array([labels_pred.get(i, -1) for i in all_items], dtype=int)
+    true_arr = np.array(
+        [
+            labels_true[item] if item in labels_true else -(pos + 1)
+            for pos, item in enumerate(all_items)
+        ],
+        dtype=int,
+    )
+    pred_arr = np.array(
+        [
+            labels_pred[item] if item in labels_pred else -(pos + 1)
+            for pos, item in enumerate(all_items)
+        ],
+        dtype=int,
+    )
 
     ari = float(adjusted_rand_score(true_arr, pred_arr))
     vm = float(v_measure_score(true_arr, pred_arr))
