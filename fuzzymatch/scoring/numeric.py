@@ -38,7 +38,7 @@ class NumericProximityScorer(BaseScorer):
     """
 
     def __init__(self, epsilon: float) -> None:
-        if epsilon <= 0.0:
+        if not math.isfinite(epsilon) or epsilon <= 0.0:
             raise ValueError(f"epsilon must be strictly positive, got {epsilon}")
         self.epsilon = float(epsilon)
 

@@ -8,9 +8,9 @@ from typing import Any
 import pandas as pd
 
 from .. import __version__
-from ..blocking import Blocker, CandidateIndex
+from ..blocking import BaseBlocker, CandidateIndex
 from ..classification import FSClassifier, SklearnClassifier
-from ..clustering import ConnectedComponents
+from ..clustering import BaseClusterer, ConnectedComponents
 from ..config import PipelineConfig
 from ..decisions import Explanation, FieldScore, MatchDecision, MatchStatus
 from ..normalize import Normalizer
@@ -42,11 +42,11 @@ class Matcher:
     def __init__(
         self,
         link_type: LinkType = "dedupe",
-        blocking: Blocker | None = None,
+        blocking: BaseBlocker | None = None,
         normalizer: Normalizer | None = None,
         scorer: RapidFuzzScorer | None = None,
         classifier: FSClassifier | SklearnClassifier | None = None,
-        clusterer: ConnectedComponents | None = None,
+        clusterer: BaseClusterer | None = None,
         scoring_method: str = "token_sort_ratio",
         scoring_fields: list[str] | None = None,
         scoring_methods: dict[str, str] | None = None,
@@ -79,6 +79,7 @@ class Matcher:
         self.scoring_methods = dict(scoring_methods) if scoring_methods else {}
         self.term_frequency = term_frequency
         self.term_frequencies_: dict[str, dict[str, float]] = {}
+        self.term_frequency_baselines_: dict[str, float] = {}
         if blocking_backend not in ("pandas", "duckdb"):
             raise ValueError(
                 f"Unknown blocking_backend: {blocking_backend!r} (expected 'pandas' or 'duckdb')"
@@ -161,8 +162,8 @@ class Matcher:
         return self
 
     def _compute_term_frequencies(self) -> None:
-        """Per-field normalized-value frequency shares over the right corpus."""
-        from ..classification.term_frequency import value_frequencies
+        """Per-field normalized-value frequency shares and baselines over the right corpus."""
+        from ..classification.term_frequency import baseline_collision_freq, value_frequencies
 
         right = self._df_right if self._df_right is not None else self._df_left
         assert right is not None and self._features is not None
@@ -170,13 +171,18 @@ class Matcher:
         self.term_frequencies_ = {
             f: value_frequencies(right[f]) for f in base_fields if f in right.columns
         }
+        self.term_frequency_baselines_ = {
+            f: baseline_collision_freq(freqs) for f, freqs in self.term_frequencies_.items()
+        }
 
-    def _apply_term_frequency_adjustment(self) -> None:
-        """Splink-style TF correction: rare right-value collisions add bits.
-
-        Per pair, fields whose similarity reaches the agreement bar earn a
-        bonus of ``tf_bonus(freq(right_value))`` bits in log2-odds space.
-        """
+    def _apply_term_frequency_to_proba(
+        self,
+        pairs: list[tuple[Any, Any]],
+        right: pd.DataFrame,
+        features: pd.DataFrame,
+        proba: pd.Series,
+    ) -> pd.Series:
+        """Signed Winkler/Splink TF correction in log2-odds space."""
         from ..classification.term_frequency import (
             TF_AGREEMENT_BAR,
             logit2,
@@ -184,34 +190,35 @@ class Matcher:
             tf_bonus,
         )
 
-        right = self._df_right if self._df_right is not None else self._df_left
-        assert right is not None and self._features is not None
-        base_fields = [c for c in self._features.columns if not c.endswith("__missing")]
-        assert self._proba is not None and self._candidates is not None
-
-        agreement_bar = TF_AGREEMENT_BAR
-        adjusted = []
-        pairs = self._candidates.pairs
+        base_fields = [c for c in features.columns if not c.endswith("__missing")]
         right_index = {label: pos for pos, label in enumerate(right.index)}
+        adjusted: list[float] = []
         for i, (_, right_label) in enumerate(pairs):
             pos = right_index[right_label]
-            x = logit2(float(self._proba.iloc[i]))
-            # Max (not sum) across agreeing fields: rarity of one shared
-            # value is the evidence; stacking correlated fields would
-            # triple-count it.
+            x = logit2(float(proba.iloc[i]))
             field_bonuses = [
                 tf_bonus(
                     self.term_frequencies_.get(f, {}).get(
                         str(right[f].iloc[pos]).strip().casefold(), 0.0
-                    )
+                    ),
+                    baseline_freq=self.term_frequency_baselines_.get(f),
                 )
                 for f in base_fields
-                if float(self._features[f].iloc[i]) >= agreement_bar
+                if f in self.term_frequencies_ and float(features[f].iloc[i]) >= TF_AGREEMENT_BAR
             ]
             if field_bonuses:
                 x += max(field_bonuses)
             adjusted.append(sigmoid2(x))
-        self._proba = pd.Series(adjusted, index=self._proba.index, name="proba")
+        return pd.Series(adjusted, index=proba.index, name="proba")
+
+    def _apply_term_frequency_adjustment(self) -> None:
+        """Apply signed Winkler/Splink TF correction to fitted posteriors."""
+        right = self._df_right if self._df_right is not None else self._df_left
+        assert right is not None and self._features is not None
+        assert self._proba is not None and self._candidates is not None
+        self._proba = self._apply_term_frequency_to_proba(
+            self._candidates.pairs, right, self._features, self._proba
+        )
 
     def decision_probabilities(self) -> list[float]:
         """Posterior match probabilities for the candidate pairs."""
@@ -262,16 +269,15 @@ class Matcher:
             all_pairs.extend(part_index.pairs)
         return CandidateIndex(all_pairs, df_left.index, df_right.index)
 
-    def _build_feature_matrix(self) -> pd.DataFrame:
-        """Compute pairwise similarity scores for each candidate pair."""
-        if self._candidates is None or self._df_left is None:
-            raise RuntimeError("Call fit() before _build_feature_matrix")
-        left = self._df_left
-        right = self._df_right if self._df_right is not None else self._df_left
-        pairs = self._candidates.pairs
+    def _score_pairs(
+        self,
+        left: pd.DataFrame,
+        right: pd.DataFrame,
+        pairs: list[tuple[Any, Any]],
+    ) -> pd.DataFrame:
+        """Compute vectorized pairwise similarity features and missing markers."""
         left_labels = [li for li, _ in pairs]
         right_labels = [ri for _, ri in pairs]
-        # One vectorized reindex per field instead of per-pair .loc scalars.
         col_scores: dict[str, pd.Series] = {}
         missing_flags: dict[str, pd.Series] = {}
         for field in self.scoring_fields:
@@ -288,14 +294,23 @@ class Matcher:
             method = self.scoring_methods.get(field, self.scoring_method)
             col_scores[field] = self.scorer.score_pair(method, left_vals, right_vals)
             missing_flags[f"{field}__missing"] = (
-                left_vals.str.strip().str.lower().isin(["", "nan", "none"])
-                | right_vals.str.strip().str.lower().isin(["", "nan", "none"])
+                left_vals.astype(str).str.strip().str.lower().isin(["", "nan", "none"])
+                | right_vals.astype(str).str.strip().str.lower().isin(["", "nan", "none"])
+                | left_vals.isna()
+                | right_vals.isna()
             ).astype(int)  # mirrors scoring._MISSING markers
         features = pd.DataFrame(col_scores)
         for name, flags in missing_flags.items():
             if flags.any():
                 features[name] = flags.to_numpy()
         return features
+
+    def _build_feature_matrix(self) -> pd.DataFrame:
+        """Compute pairwise similarity scores for each candidate pair."""
+        if self._candidates is None or self._df_left is None:
+            raise RuntimeError("Call fit() before _build_feature_matrix")
+        right = self._df_right if self._df_right is not None else self._df_left
+        return self._score_pairs(self._df_left, right, self._candidates.pairs)
 
     def _status_for_score(self, score: float) -> MatchStatus:
         """Convert a numeric score to a generic threshold band."""
@@ -427,29 +442,21 @@ class Matcher:
             cols = self.scoring_fields or list(df_new_local.columns)
             df_new_local = self.normalizer.transform(df_new_local, cols)
 
-        part_index = self.blocking.block(self._df_left, df_new_local)
+        part_index = self._generate_candidates(self._df_left, df_new_local)
         left = self._df_left
         pairs = part_index.pairs
-        left_labels = [li for li, _ in pairs]
-        right_labels = [ri for _, ri in pairs]
+        if not pairs:
+            return []
 
-        col_scores: dict[str, pd.Series] = {}
-        for field in self.scoring_fields:
-            if field not in left.columns:
-                continue
-            left_vals = pd.Series(
-                left[field].reindex(left_labels).to_numpy(),
-                index=range(len(pairs)),
-            )
-            right_vals = pd.Series(
-                df_new_local[field].reindex(right_labels).to_numpy(),
-                index=range(len(pairs)),
-            )
-            method = self.scoring_methods.get(field, self.scoring_method)
-            col_scores[field] = self.scorer.score_pair(method, left_vals, right_vals)
-        features = pd.DataFrame(col_scores)
+        features = self._score_pairs(left, df_new_local, pairs)
         proba = self.classifier.predict_proba(features) if self.classifier is not None else None
-        scores = proba.astype(float) if proba is not None else features.mean(axis=1).astype(float)
+        if proba is not None and self.term_frequency:
+            proba = self._apply_term_frequency_to_proba(pairs, df_new_local, features, proba)
+        if proba is not None:
+            scores = proba.astype(float)
+        else:
+            base_cols = [c for c in features.columns if not c.endswith("__missing")]
+            scores = features[base_cols].mean(axis=1).astype(float)
         return self._build_decisions(
             pairs=pairs,
             left=left,
@@ -509,7 +516,7 @@ class Matcher:
         ]
         return pd.MultiIndex.from_tuples(kept_pairs, names=("left", "right"))
 
-    def clusters(self, threshold: str = "match") -> list[set[int]]:
+    def clusters(self, threshold: str = "match") -> list[set[Any]]:
         """Cluster matched pairs into entity clusters (dedupe mode)."""
         if self.link_type != "dedupe":
             raise ValueError("clusters() only valid for link_type='dedupe'")
@@ -548,15 +555,25 @@ class Matcher:
         # Validations above guarantee fit() produced probabilities.
         assert self._proba is not None
         mask = self._proba >= threshold
-        kept = [candidates.pairs[i] for i in range(len(candidates.pairs)) if mask.iloc[i]]
+        best_by_left: dict[Any, tuple[float, Any]] = {}
+        for i, (left_label, right_label) in enumerate(candidates.pairs):
+            if not bool(mask.iloc[i]):
+                continue
+            score = float(self._proba.iloc[i])
+            incumbent = best_by_left.get(left_label)
+            if incumbent is None or (
+                score > incumbent[0]
+                or (score == incumbent[0] and str(right_label) < str(incumbent[1]))
+            ):
+                best_by_left[left_label] = (score, right_label)
+        left_labels = list(best_by_left.keys())
+        right_labels = [best_by_left[lbl][1] for lbl in left_labels]
         overlap = [c for c in df_left.columns if c in df_right.columns]
         left_renamed = df_left.rename(columns={c: f"{c}_left" for c in overlap})
         right_renamed = df_right.rename(columns={c: f"{c}_right" for c in overlap})
-        left_pos = [left_pos for left_pos, _ in kept]
-        right_pos = [right_pos for _, right_pos in kept]
         merged = pd.merge(
-            left_renamed.iloc[left_pos].reset_index(drop=True),
-            right_renamed.iloc[right_pos].reset_index(drop=True),
+            left_renamed.loc[left_labels].reset_index(drop=True),
+            right_renamed.loc[right_labels].reset_index(drop=True),
             left_index=True,
             right_index=True,
         )

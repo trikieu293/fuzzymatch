@@ -1,8 +1,8 @@
-from .base import Blocker, CandidateIndex
+from .base import BaseBlocker, Blocker, CandidateIndex
 from .combinators import IntersectBlock, UnionBlock
 from .exact import ExactBlock
 from .minhash_lsh import MinHashLSH
-from .multi_pass import BaseBlocker, MultiPassBlock
+from .multi_pass import MultiPassBlock
 from .sorted_neighborhood import SortedNeighborhood
 
 __all__ = [

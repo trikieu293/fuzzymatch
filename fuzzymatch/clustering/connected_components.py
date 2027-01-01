@@ -54,14 +54,7 @@ class PluggableResolver:
 
     def resolve(
         self,
-        pairs: pd.MultiIndex,
-        edge_weights: pd.Series | None = None,
-    ) -> list[set[Any]]:
-        return self.func(pairs, edge_weights)
-
-    def cluster(
-        self,
-        pairs: Sequence[tuple[Any, Any]] | pd.MultiIndex,
+        pairs: pd.MultiIndex | Sequence[tuple[Any, Any]],
         edge_weights: pd.Series | Sequence[float] | None = None,
     ) -> list[set[Any]]:
         if not isinstance(pairs, pd.MultiIndex):
@@ -78,3 +71,10 @@ class PluggableResolver:
             else edge_weights
         )
         return self.func(pairs_idx, weights_s)
+
+    def cluster(
+        self,
+        pairs: Sequence[tuple[Any, Any]] | pd.MultiIndex,
+        edge_weights: pd.Series | Sequence[float] | None = None,
+    ) -> list[set[Any]]:
+        return self.resolve(pairs, edge_weights)

@@ -10,7 +10,7 @@ value frequencies: rare right-side values add bits, common values add ~none.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 _EPS = 1e-9
 
@@ -33,6 +33,13 @@ def value_frequencies(values: Iterable[object]) -> dict[str, float]:
     return {value: count / total for value, count in counts.items()}
 
 
+def baseline_collision_freq(freqs: Mapping[str, float]) -> float:
+    """Expected random collision probability u_bar = sum(f^2) for a column."""
+    if not freqs:
+        return 1.0
+    return sum(f * f for f in freqs.values())
+
+
 def logit2(p: float) -> float:
     p = min(max(p, _EPS), 1.0 - _EPS)
     return float(np_log2(p / (1.0 - p)))
@@ -42,12 +49,25 @@ def sigmoid2(x: float) -> float:
     return float(1.0 / (1.0 + 2.0 ** (-x)))
 
 
-def tf_bonus(freq: float, max_bits: float = 3.0) -> float:
-    """Evidence bonus (bits) for agreeing on a value of corpus frequency freq.
+def tf_bonus(
+    freq: float,
+    max_bits: float = 3.0,
+    *,
+    baseline_freq: float | None = None,
+) -> float:
+    """Evidence adjustment (bits) for agreeing on a value of corpus frequency ``freq``.
 
-    Ubiquitous values contribute ~0; the rarest values cap at ``max_bits``.
+    When ``baseline_freq`` is omitted (backward-compatible legacy mode), returns
+    a non-negative bonus in ``[0, max_bits]``. When ``baseline_freq`` is given
+    (e.g. ``baseline_collision_freq(freqs)``), returns a signed Winkler/Splink
+    log2-odds shift ``log2(baseline_freq / freq)`` clamped to
+    ``[-max_bits, max_bits]``: rare values gain bits, ubiquitous values lose
+    bits, and uniform collisions shift by ``0.0``.
     """
-    return min(max_bits, max(0.0, float(np_log2(1.0 / (max(freq, 0.0) + _EPS)))))
+    if baseline_freq is None:
+        return min(max_bits, max(0.0, float(np_log2(1.0 / (max(freq, 0.0) + _EPS)))))
+    raw = float(np_log2((max(baseline_freq, 0.0) + _EPS) / (max(freq, 0.0) + _EPS)))
+    return max(-max_bits, min(max_bits, raw))
 
 
 def np_log2(x: float) -> float:

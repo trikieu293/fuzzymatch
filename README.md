@@ -44,7 +44,7 @@ cd fuzzymatch
 pip install -e ".[dev,duckdb]"
 ```
 
-Runtime dependencies are installed automatically: `pandas`, `numpy`, `scikit-learn`, `datasketch`, `networkx`, `rapidfuzz`. Optional DuckDB backend: `pip install fuzzymatch[duckdb]`.
+Runtime dependencies are installed automatically: `pandas`, `numpy`, `scikit-learn`, `datasketch`, `networkx`, `rapidfuzz`. Optional extras: `pip install fuzzymatch[duckdb]` (SQL backend) and `pip install fuzzymatch[excel]` (`openpyxl` + `defusedxml` Excel I/O).
 
 ## Quick start
 
@@ -87,7 +87,7 @@ clusters = matcher.clusters()  # entity clusters
 
 ```python
 # 1. Deduplication (self-join → entity clusters)
-matcher = fm.Matcher(link_type="dedupe", blocking=..., clusterer=...)
+matcher = fm.Matcher(link_type="dedupe", blocking=..., classifier=fm.FSClassifier(), clusterer=...)
 
 # 2. Record linkage (cross-file → matched pairs)
 matcher = fm.Matcher(link_type="link", blocking=..., classifier=...)
@@ -105,11 +105,11 @@ merged = matcher.join(df_a, df_b, on="name", threshold=0.5)
 
 | Stage        | Module                       | Built-in options                                                                                             |
 | ------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| 1. Normalize | `fuzzymatch.normalize`       | `unicode_normalize`, `casefold`, `strip_whitespace`, `strip_punctuation`, `accent_fold`, `replace_words` |
-| 2. Block     | `fuzzymatch.blocking`        | `ExactBlock`, `SortedNeighborhood`, `MinHashLSH`, `UnionBlock`, `IntersectBlock`                             |
-| 3. Score     | `fuzzymatch.scoring`         | `RapidFuzzScorer` (Levenshtein, Jaro, Jaro-Winkler, token-sort, token-set, partial ratio, Hamming)           |
-| 4. Classify  | `fuzzymatch.classification`  | `FSClassifier` (Fellegi-Sunter + EM, label-free) or `SklearnClassifier` (any sklearn estimator)              |
-| 5. Cluster   | `fuzzymatch.clustering`      | `ConnectedComponents` (networkx union-find) or `PluggableResolver` (user-provided)                           |
+| 1. Normalize | `fuzzymatch.normalize`       | `unicode_normalize`, `casefold`, `strip_whitespace`, `strip_punctuation`, `accent_fold`, `replace_words`, `strip_legal_suffixes` |
+| 2. Block     | `fuzzymatch.blocking`        | `ExactBlock`, `SortedNeighborhood`, `MinHashLSH`, `MultiPassBlock`, `UnionBlock`, `IntersectBlock`                                 |
+| 3. Score     | `fuzzymatch.scoring`         | `RapidFuzzScorer` (ratio, partial ratio, token-sort, token-set, token-overlap, digit-run, Jaro, Jaro-Winkler, Levenshtein, Damerau-Levenshtein), `NumericProximityScorer`, `DateWindowScorer` |
+| 4. Classify  | `fuzzymatch.classification`  | `FSClassifier` (Fellegi-Sunter + 3-bin EM, label-free) or `SklearnClassifier` (any sklearn estimator)                             |
+| 5. Cluster   | `fuzzymatch.clustering`      | `ConnectedComponents` (networkx union-find), `StarClusterer` (clique-verified pivot clustering), or `PluggableResolver`            |
 
 ## Enterprise & Production Capabilities
 
@@ -143,7 +143,9 @@ Opt-in term frequency weighting discounts common tokens:
 ```python
 matcher = fm.Matcher(
     link_type="link",
-    term_frequency=True,  # discounts high-frequency tokens
+    blocking=fm.ExactBlock(["country"]),
+    classifier=fm.FSClassifier(),
+    term_frequency=True,  # signed Winkler/Splink log2-odds TF adjustment
     scoring_fields=["name"],
     scoring_method="token_set_ratio",
 )

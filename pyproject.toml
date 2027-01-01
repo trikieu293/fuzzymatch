@@ -43,6 +43,7 @@ Changelog = "https://github.com/trikieu293/fuzzymatch/blob/master/CHANGELOG.md"
 
 [project.optional-dependencies]
 duckdb = ["duckdb>=1.0"]
+excel = ["openpyxl>=3.1", "defusedxml>=0.7.1"]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
@@ -56,6 +57,8 @@ dev = [
     "twine>=5.0",
     "hypothesis>=6.0",
     "openpyxl>=3.1",
+    "defusedxml>=0.7.1",
+    "pyyaml>=6.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -85,7 +88,7 @@ strict = true
 files = ["fuzzymatch"]
 
 [[tool.mypy.overrides]]
-module = ["sklearn.*", "networkx", "datasketch"]
+module = ["sklearn.*", "networkx", "datasketch", "openpyxl.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

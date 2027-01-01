@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 import pandas as pd
 
@@ -34,9 +34,13 @@ class CandidateIndex:
         return iter(self.pairs)
 
 
+@runtime_checkable
 class Blocker(Protocol):
     """Protocol for blocking implementations."""
 
     def block(
         self, df_left: pd.DataFrame, df_right: pd.DataFrame | None = None
     ) -> CandidateIndex: ...
+
+
+BaseBlocker = Blocker

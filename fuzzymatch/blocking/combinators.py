@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import Any
+
 import pandas as pd
 
 from .base import Blocker, CandidateIndex
+
+
+def _sort_pairs(pairs: Iterable[tuple[Any, Any]]) -> list[tuple[Any, Any]]:
+    """Sort candidate pairs deterministically regardless of PYTHONHASHSEED."""
+    items = list(pairs)
+    try:
+        return sorted(items)
+    except TypeError:  # pragma: no cover - unorderable index fallback
+        return sorted(items, key=lambda p: (str(p[0]), str(p[1])))
 
 
 class UnionBlock:
@@ -18,12 +30,12 @@ class UnionBlock:
         self.blockers: list[Blocker] = list(blockers)
 
     def block(self, df_left: pd.DataFrame, df_right: pd.DataFrame | None = None) -> CandidateIndex:
-        all_pairs: set[tuple[int, int]] = set()
+        all_pairs: set[tuple[Any, Any]] = set()
         for b in self.blockers:
             ci = b.block(df_left, df_right)
             all_pairs.update(ci.pairs)
         right = df_right if df_right is not None else df_left
-        return CandidateIndex(list(all_pairs), df_left.index, right.index)
+        return CandidateIndex(_sort_pairs(all_pairs), df_left.index, right.index)
 
 
 class IntersectBlock:
@@ -39,4 +51,4 @@ class IntersectBlock:
         sets = [set(b.block(df_left, df_right).pairs) for b in self.blockers]
         common = set.intersection(*sets) if sets else set()
         right = df_right if df_right is not None else df_left
-        return CandidateIndex(list(common), df_left.index, right.index)
+        return CandidateIndex(_sort_pairs(common), df_left.index, right.index)

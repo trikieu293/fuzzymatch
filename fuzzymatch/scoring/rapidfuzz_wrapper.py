@@ -160,8 +160,8 @@ class RapidFuzzScorer:
         )
 
 
-# Convenience: list supported scoring methods
-SUPPORTED_METHODS: list[str] = [
+# Convenience: immutable tuple of supported scoring methods
+SUPPORTED_METHODS: tuple[str, ...] = (
     "ratio",
     "partial_ratio",
     "token_sort_ratio",
@@ -172,4 +172,4 @@ SUPPORTED_METHODS: list[str] = [
     "jaro_winkler",
     "levenshtein",
     "damerau_levenshtein",
-]
+)

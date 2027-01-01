@@ -183,8 +183,10 @@ def test_date_scorer_type_conversions() -> None:
 
 
 def test_date_scorer_day_month_transposition() -> None:
-    """Verify transposition tolerance when dates have swapped day and month."""
-    scorer = DateWindowScorer(delta_days=7.0)
+    """Verify opt-in transposition tolerance when dates have swapped day and month."""
+    scorer = DateWindowScorer(delta_days=7.0, allow_day_month_swap=True)
+    default_scorer = DateWindowScorer(delta_days=7.0)
+    assert default_scorer.score("2026-01-05", "2026-05-01") == 0.0
 
     # "2025-04-09" (April 9) vs pd.to_datetime("09-04-2025") parsed as Sept 4 (diff 148 days)
     # Transposing 09-04 to 04-09 yields diff of 0 days -> score 1.0

@@ -10,9 +10,10 @@ __version__ = "1.0.0"
 
 from . import datasets
 from .api import AutoMatcher, Matcher, MatchResults
-from .backends import DuckDBBackend, PandasBackend
+from .backends import BlockingBackend, DuckDBBackend, PandasBackend
 from .blocking import (
     BaseBlocker,
+    Blocker,
     CandidateIndex,
     ExactBlock,
     IntersectBlock,
@@ -30,6 +31,7 @@ from .metrics import block_quality_metrics, cluster_metrics, pairwise_metrics
 from .model_selection import select_operating_threshold, train_valid_test_split
 from .monitoring import drift_report
 from .normalize import (
+    DEFAULT_LEGAL_SUFFIXES,
     Normalizer,
     accent_fold,
     casefold,
@@ -41,6 +43,7 @@ from .normalize import (
 )
 from .profiling import profile_table, suggest_matching_config
 from .scoring import (
+    BaseScorer,
     DateWindowScorer,
     NumericProximityScorer,
     RapidFuzzScorer,
@@ -49,9 +52,13 @@ from .scoring import (
 )
 
 __all__ = [
+    "DEFAULT_LEGAL_SUFFIXES",
     "AutoMatcher",
     "BaseBlocker",
     "BaseClusterer",
+    "BaseScorer",
+    "Blocker",
+    "BlockingBackend",
     "CandidateIndex",
     "ConnectedComponents",
     "DateWindowScorer",

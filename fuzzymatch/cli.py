@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -16,8 +17,37 @@ from typing import Any
 import pandas as pd
 
 from . import __version__
-from .api.auto import AutoMatcher, MatchResults
+from .api.auto import (
+    _FORMULA_TRIGGER_PREFIXES,
+    AutoMatcher,
+    MatchResults,
+    _sanitize_dataframe_for_export,
+    _sanitize_spreadsheet_value,
+)
 from .decisions import MatchDecision
+
+_MAX_XLSX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+
+
+def _validate_xlsx_zip_size(path: Path, max_bytes: int | None = None) -> None:
+    """Guard against ZIP bomb exhaustion before opening .xlsx archives."""
+    limit = _MAX_XLSX_UNCOMPRESSED_BYTES if max_bytes is None else max_bytes
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            total = sum(info.file_size for info in zf.infolist())
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Invalid .xlsx archive '{path}': {exc}") from exc
+    if total > limit:
+        raise ValueError(
+            f"Excel archive '{path}' uncompressed size ({total} bytes) exceeds limit ({limit})"
+        )
+
+
+__all_sanitizers__ = (
+    _FORMULA_TRIGGER_PREFIXES,
+    _sanitize_dataframe_for_export,
+    _sanitize_spreadsheet_value,
+)
 
 
 def load_tabular_file(path_str: str) -> pd.DataFrame:
@@ -38,10 +68,19 @@ def load_tabular_file(path_str: str) -> pd.DataFrame:
         raise FileNotFoundError(f"Input file not found: '{path_str}'")
 
     suffix = path.suffix.lower()
+    if suffix == ".xlsm":
+        raise ValueError(f"Macro-enabled .xlsm files are not supported: '{path_str}'")
     try:
-        if suffix in (".xlsx", ".xls", ".xlsm"):
+        if suffix == ".xlsx":
+            _validate_xlsx_zip_size(path)
+            return pd.read_excel(path)
+        if suffix == ".xls":
             return pd.read_excel(path)
         return pd.read_csv(path)
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Failed to read tabular file '{path_str}': {exc}") from exc
+    except ValueError:
+        raise
     except Exception as exc:
         raise ValueError(f"Failed to read tabular file '{path_str}': {exc}") from exc
 
@@ -187,11 +226,30 @@ def write_output_file(
                 )
         out_df = pd.DataFrame(records)
 
+    safe_df = _sanitize_dataframe_for_export(out_df)
     suffix = out_path.suffix.lower()
     if suffix in (".xlsx", ".xls"):
-        out_df.to_excel(out_path, index=False)
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        headers = [str(c) for c in safe_df.columns]
+        for col_idx, h_val in enumerate(headers, start=1):
+            cell = ws.cell(row=1, column=col_idx, value=h_val)
+            cell.data_type = "s"
+        for r_idx, row_vals in enumerate(safe_df.itertuples(index=False), start=2):
+            for col_idx, val in enumerate(row_vals, start=1):
+                if val is None or (isinstance(val, float) and pd.isna(val)):
+                    ws.cell(row=r_idx, column=col_idx, value=None)
+                elif isinstance(val, str):
+                    cell = ws.cell(row=r_idx, column=col_idx, value=val)
+                    cell.data_type = "s"
+                else:
+                    ws.cell(row=r_idx, column=col_idx, value=val)
+        wb.save(out_path)
     else:
-        out_df.to_csv(out_path, index=False)
+        safe_df.to_csv(out_path, index=False)
 
     return len(out_df)
 

@@ -297,8 +297,10 @@ class TestDateWindowAdversarial:
         )
 
     def test_transposition_day_le_12_symmetry(self) -> None:
-        """Verify day/month transposition when day <= 12 is symmetric."""
-        scorer = DateWindowScorer(delta_days=5.0)
+        """Verify opt-in day/month transposition when day <= 12 is symmetric."""
+        scorer = DateWindowScorer(delta_days=5.0, allow_day_month_swap=True)
+        default_scorer = DateWindowScorer(delta_days=5.0)
+        assert default_scorer.score("2024-04-09", "2024-09-04") == 0.0
 
         # April 9 vs Sept 4: raw diff 148 days, swapped diff 0 days
         d1 = "2024-04-09"
@@ -343,8 +345,8 @@ class TestDateWindowAdversarial:
         t1 = "2024-05-06"
         t2 = "2024-06-05"  # 30 days direct, 0 days transposed
 
-        s_narrow = DateWindowScorer(delta_days=7.0)
-        s_wide = DateWindowScorer(delta_days=40.0)
+        s_narrow = DateWindowScorer(delta_days=7.0, allow_day_month_swap=True)
+        s_wide = DateWindowScorer(delta_days=40.0, allow_day_month_swap=True)
 
         score_narrow = s_narrow.score(t1, t2)
         score_wide = s_wide.score(t1, t2)
